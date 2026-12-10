@@ -1,15 +1,12 @@
-/**
- * Notification Agent:
- * Creates structured in-app notifications for matches, verification readiness,
- * claim approvals, and completed item recoveries.
- */
-
 export function createMatchNotification(match, lostItem, foundItem) {
+  const modeLabel = match.engine === 'ai-assisted' ? 'AI-assisted matching' : 'Rule-based matching';
   return {
     id: `notif-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    agent: 'Notification Agent',
-    title: `${match.score}% Match Found: ${lostItem.title}`,
-    message: `"${foundItem.title}" reported at ${foundItem.location} matches "${lostItem.title}". (${match.engine === 'ai-powered' ? 'AI-Powered' : 'Rule-Based'})`,
+    dedupKey: `match:${match.id}:${lostItem.ownerId || 'demo'}`,
+    userId: lostItem.ownerId || null,
+    agent: 'Notification Service',
+    title: `Possible Match (${match.score}% score): ${lostItem.title}`,
+    message: `"${foundItem.title}" reported at ${foundItem.location} may match "${lostItem.title}" (${modeLabel}).`,
     matchId: match.id,
     read: false,
     severity: match.score >= 80 ? 'high' : 'medium',
@@ -17,9 +14,19 @@ export function createMatchNotification(match, lostItem, foundItem) {
   };
 }
 
-export function createClaimNotification({ title, message, matchId, severity = 'medium', agent = 'Recovery Agent' }) {
+export function createClaimNotification({
+  title,
+  message,
+  matchId,
+  userId = null,
+  dedupKey = null,
+  severity = 'medium',
+  agent = 'Recovery Service',
+}) {
   return {
     id: `notif-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    dedupKey,
+    userId,
     agent,
     title,
     message,

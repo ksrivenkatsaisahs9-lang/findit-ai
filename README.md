@@ -2,110 +2,62 @@
 
 **Tagline:** *Lost something? Let AI find it.*
 
-FindIt AI is an intelligent Lost & Found platform that automatically matches lost and found items using descriptions, categories, locations, timestamps, and visual color signatures — then verifies ownership, notifies users, and tracks recovery through a 4-agent workflow.
+FindIt AI is a role-based Lost & Found platform that matches lost and found reports across descriptions, categories, campus locations, timestamps, and colour similarity — then verifies ownership with isolated private evidence and completes physical recovery via staff custody confirmation and cryptographic one-time collection tokens.
 
 ---
 
-## Problem Statement
-
-Traditional lost-and-found boards are passive, unsearchable lists where owners and finders rarely connect. Valuable items sit unclaimed because:
-- Descriptions vary in wording (e.g., *"MacBook Pro"* vs *"Dark Gray Laptop"*).
-- Finders lack a safe way to verify true ownership before handing over an item.
-- There is no automated notification or structured recovery tracking pipeline.
-
-## Solution
-
-FindIt AI transforms lost-and-found into an **autonomous detective pipeline**. Whenever a new Lost or Found report is submitted, four specialized agents run automatically to match, verify, notify, and track the item through physical recovery.
-
----
-
-## Key Features
-
-- **Premium SaaS Landing Page & Command Center Dashboard** in a dark navy & electric blue palette.
-- **Lost & Found Reporting Forms** with drag-and-drop image upload, live preview, and automatic RGB color signature extraction.
-- **Multi-Signal Automatic Matching** combining text/synonym similarity, category, location zone, timestamp alignment, and image color similarity.
-- **Match Confidence Scores** with a transparent 5-signal breakdown.
-- **Ownership Verification Questionnaire** generated from hidden finder details and scored automatically.
-- **In-App Notification Inbox** with unread badges and direct jump-to-match links.
-- **Claim Approval & Recovery Tracker** featuring a 4-step lifecycle (`Under Review` → `Claim Approved` → `Handoff Scheduled` → `Recovered`), 4-digit security handoff codes, and an audit trail.
-- **Search & Multi-Facet Filtering** across type, category, status, and keywords.
-- **Realistic Demo Data & LocalStorage Persistence** with one-click reset.
-
----
-
-## Architecture & Tech Stack
+## Architecture & Security Model
 
 - **Frontend:** React 19, Vite 6, Tailwind CSS v4, Lucide React
-- **Persistence:** Browser `localStorage` (`findit_ai_state_v1`)
-- **Optional Serverless AI Endpoint:** Vercel Serverless Function (`api/ai-match.js`) supporting `OPENAI_API_KEY` for semantic matching and verification question generation, with seamless **Rule-Based Fallback** when offline or unconfigured.
-
-```
-src/
-├── agents/
-│   ├── matchingAgent.js        # Multi-signal + optional AI semantic scoring
-│   ├── verificationAgent.js    # Ownership question generation & answer scoring
-│   ├── notificationAgent.js    # In-app alert generation
-│   ├── recoveryAgent.js        # Claim lifecycle, handoff codes & audit trail
-│   └── workflowOrchestrator.js # Automatic 4-agent trigger on new item reports
-├── components/
-│   ├── LandingPage.jsx
-│   ├── Sidebar.jsx
-│   ├── DashboardOverview.jsx
-│   ├── ItemFeed.jsx
-│   ├── ReportForm.jsx
-│   ├── MatchesView.jsx
-│   ├── MatchDetailModal.jsx
-│   ├── NotificationsPanel.jsx
-│   ├── RecoveryTracker.jsx
-│   └── WorkflowResultModal.jsx
-├── data/demoData.js
-└── utils/
-    ├── imageUtils.js
-    └── storage.js
-```
+- **Authentication & RBAC:** Server-verified sessions (`api/auth.js`, `api/_lib/auth.js`) supporting Supabase Auth JWT verification or HMAC-SHA256 signed sessions, `student` and `staff` roles, campus isolation, email verification, and password reset.
+- **Database & RLS:** Production PostgreSQL schema with Row-Level Security and atomic handover RPC (`supabase/migrations/001_initial_schema.sql`), separating public `reports` from `private_evidence` and storing only salted SHA-256 hashes of `handover_tokens`.
+- **Optional AI Adapter:** Server-side `api/ai-match.js` using `OPENAI_API_KEY` (never exposed to `VITE_*` browser bundles) with `AbortController` timeouts and automatic **Rule-based matching** fallback.
+- **Isolated Demo Mode:** Clearly marked with a persistent Demo Mode banner using strictly fictional local data (`findit_demo_state_v1`) when Supabase credentials are not configured.
 
 ---
 
-## Agentic Workflow
-
-Every new Lost or Found report automatically triggers `executeReportingWorkflow`:
-
-1. **Matching Agent (`matchingAgent.js`):** Evaluates the new item against opposite-type open items across 5 weighted signals (Text 40%, Category 20%, Location 20%, Timestamp 10%, Image Color Signature 10%) and optionally refines via `/api/ai-match`.
-2. **Verification Agent (`verificationAgent.js`):** Generates 3 targeted ownership questions using hidden finder details (or AI API) and evaluates claimant responses.
-3. **Notification Agent (`notificationAgent.js`):** Dispatches high/medium priority alerts to the in-app inbox.
-4. **Recovery Agent (`recoveryAgent.js`):** Tracks claim review, issues a `FND-XXXX` handoff code upon approval, and logs every milestone until `Recovered`.
-
-Every match and verification panel clearly labels whether it used **AI-Powered** mode or the **Rule-Based Fallback** engine.
-
----
-
-## Running Locally & Deploying to Vercel
+## Local Development
 
 ```bash
 npm install
 npm run dev
 ```
 
-To build for production:
-```bash
-npm run build
-```
+## Testing & Quality Checks
 
-### Vercel Deployment
-1. Push this repository to GitHub/GitLab or deploy directly with `vercel`.
-2. Framework preset: **Vite** (configured in `vercel.json`).
-3. *(Optional)* Add `OPENAI_API_KEY` in Vercel Project Settings → Environment Variables to enable server-side AI semantic matching and verification questions. Without it, the app runs 100% reliably using the deterministic rule-based engine.
+```bash
+# Lint
+npm run lint
+
+# Unit & integration tests with coverage
+npm run test:coverage
+
+# Production build
+npm run build
+
+# Playwright E2E + axe accessibility tests
+npx playwright install chromium
+npm run test:e2e
+```
 
 ---
 
-## Limitations
+## Vercel & Supabase Deployment
 
-- **Client-Side Persistence:** Data is stored in `localStorage` per browser rather than a shared multi-user database.
-- **Lightweight Visual Matching:** Offline image similarity uses average RGB color signatures rather than deep vision embeddings (unless paired with an AI vision API).
-- **No Authentication:** Designed for rapid hackathon demonstration without user accounts.
+1. Create a Supabase project and run [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql).
+2. Copy `.env.example` and configure the following environment variables in Vercel Project Settings:
+   - `VITE_SUPABASE_URL` (public)
+   - `VITE_SUPABASE_ANON_KEY` (public)
+   - `SUPABASE_URL` (server-only)
+   - `SUPABASE_ANON_KEY` (server-only)
+   - `SUPABASE_SERVICE_ROLE_KEY` (server-only — never prefix with `VITE_`)
+   - `AUTH_SECRET` (server-only, >= 32 random characters)
+   - `OPENAI_API_KEY` (optional, server-only)
+3. Deploy with Vercel (`vercel.json` is preconfigured for Vite + `/api/*`).
 
-## Future Scope
+---
 
-- Multimodal vision embeddings (CLIP / Gemini Vision) for fine-grained image matching.
-- Shared cloud database (PostgreSQL / Supabase) with real-time WebSocket push notifications and email/SMS alerts.
-- Campus/transit authority verification badges and QR-code handoff scanning.
+## Documentation
+
+- [`docs/IMPROVEMENT_AUDIT.md`](docs/IMPROVEMENT_AUDIT.md) — Baseline findings, affected files, fixes, and verification status.
+- [`docs/EVALUATION_EVIDENCE.md`](docs/EVALUATION_EVIDENCE.md) — Mapping across Code Quality, Security, Efficiency, Testing, Accessibility, and Problem Statement Alignment.

@@ -16,11 +16,11 @@
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
   }
-}
 
-@keyframes floatSlow {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-6px); }
+  :focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
 }
 
 @keyframes pulseGlow {
@@ -39,10 +39,6 @@
   }
 }
 
-.animate-float {
-  animation: floatSlow 5s ease-in-out infinite;
-}
-
 .animate-pulse-glow {
   animation: pulseGlow 3s ease-in-out infinite;
 }
@@ -51,9 +47,20 @@
   animation: slideUpFade 0.35s ease-out forwards;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse-glow,
+  .animate-slide-up,
+  .animate-spin {
+    animation: none !important;
+  }
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
 .glass-card {
-  background: linear-gradient(145deg, rgba(15, 23, 42, 0.88), rgba(9, 14, 30, 0.94));
-  border: 1px solid rgba(59, 130, 246, 0.16);
+  background: linear-gradient(145deg, rgba(15, 23, 42, 0.9), rgba(9, 14, 30, 0.96));
+  border: 1px solid rgba(59, 130, 246, 0.18);
   backdrop-filter: blur(14px);
 }
 
@@ -67,7 +74,6 @@
   box-shadow: 0 14px 34px -10px rgba(37, 99, 235, 0.28);
 }
 
-/* Custom dark scrollbar */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;

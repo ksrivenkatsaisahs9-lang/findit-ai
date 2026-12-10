@@ -5,17 +5,16 @@ import {
   Sparkles,
   Shield,
   Loader2,
-  CheckCircle2,
   X,
 } from 'lucide-react';
-import { CATEGORIES, LOCATIONS } from '../data/demoData';
+import { CATEGORIES, LOCATIONS } from '../shared/constants.js';
 import {
-  fileToDataUrl,
+  compressImageFile,
   extractColorSignature,
   createItemSvgDataUrl,
-} from '../utils/imageUtils';
+} from '../utils/imageUtils.js';
 
-export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) {
+export default function ReportForm({ mode = 'lost', currentUser, onSubmitReport, onCancel }) {
   const isLost = mode === 'lost';
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState(CATEGORIES[0]);
@@ -23,14 +22,11 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
   const [location, setLocation] = useState(LOCATIONS[0]);
   const [customLocation, setCustomLocation] = useState('');
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 16));
-  const [reporterName, setReporterName] = useState('');
-  const [reporterContact, setReporterContact] = useState('');
 
-  // Found-only secret verification details
+  // Found-only private clues (never exposed in public listings)
   const [distinctiveMark, setDistinctiveMark] = useState('');
   const [extraAccessory, setExtraAccessory] = useState('');
 
-  // Image upload & preview
   const [imagePreview, setImagePreview] = useState('');
   const [colorSignature, setColorSignature] = useState([42, 64, 98]);
   const [submitting, setSubmitting] = useState(false);
@@ -39,23 +35,33 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
   const handleImageChange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('Please select a valid image file (PNG, JPG, WEBP).');
-      return;
-    }
     setError('');
-    const dataUrl = await fileToDataUrl(file);
-    const sig = await extractColorSignature(dataUrl);
-    setImagePreview(dataUrl);
-    setColorSignature(sig);
+    try {
+      const compressedUrl = await compressImageFile(file);
+      const sig = await extractColorSignature(compressedUrl);
+      setImagePreview(compressedUrl);
+      setColorSignature(sig);
+    } catch (err) {
+      setError(err.message || 'Could not process selected image.');
+    }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!title.trim() || !description.trim() || !reporterName.trim()) {
-      setError('Please fill in item title, description, and your name.');
+    if (!title.trim() || title.trim().length < 3) {
+      setError('Item title must be at least 3 characters.');
       return;
     }
+    if (!description.trim() || description.trim().length < 5) {
+      setError('Please provide a description of at least 5 characters.');
+      return;
+    }
+    const parsedDate = new Date(date);
+    if (Number.isNaN(parsedDate.getTime())) {
+      setError('Please provide a valid date and time.');
+      return;
+    }
+
     setError('');
     setSubmitting(true);
 
@@ -68,30 +74,33 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
 
     const newItem = {
       id: `${mode}-${Date.now().toString(36)}`,
+      campusId: currentUser?.campusId || 'campus-north',
+      ownerId: currentUser?.id,
       type: mode,
       title: title.trim(),
       category,
       description: description.trim(),
       location: finalLocation,
-      date,
-      reporterName: reporterName.trim(),
-      reporterContact: reporterContact.trim() || 'user@findit.ai',
+      date: parsedDate.toISOString(),
+      reporterName: currentUser?.fullName || 'Campus User',
       imageUrl: imagePreview || fallbackImg,
       colorSignature,
       status: 'open',
+      version: 1,
       createdAt: new Date().toISOString(),
-      ...(mode === 'found'
-        ? {
-            verificationSecret: {
-              distinctiveMark: distinctiveMark.trim(),
-              extraAccessory: extraAccessory.trim(),
-            },
-          }
-        : {}),
     };
 
+    const privateClues = !isLost
+      ? {
+          distinctiveMark: distinctiveMark.trim(),
+          extraAccessory: extraAccessory.trim(),
+        }
+      : null;
+
     try {
-      await onSubmitReport(newItem);
+      await onSubmitReport(newItem, privateClues);
+    } catch (err) {
+      setError(err.message || 'Failed to submit report.');
     } finally {
       setSubmitting(false);
     }
@@ -99,23 +108,19 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
 
   const fillSample = () => {
     if (isLost) {
-      setTitle('Navy Peak Design Backpack 20L');
+      setTitle('Navy Everyday Backpack 20L');
       setCategory('Bags & Backpacks');
       setDescription(
-        'Lost my navy blue Peak Design Everyday Backpack with a red paracord pull tab on the top zipper, Moleskine notebook, and Anker 65W charger inside.'
+        'Lost my navy blue everyday tech backpack in the Innovation Hub lounge.'
       );
       setLocation('Innovation Hub Co-working Lounge');
-      setReporterName('Rohan Kapoor');
-      setReporterContact('rohan.k@university.edu');
     } else {
       setTitle('Silver Honda Key Fob with Blue Carabiner');
       setCategory('Keys');
       setDescription(
-        'Found a silver keychain with a black Honda key fob, two brass keys, and a blue anodized carabiner near the elevator.'
+        'Found a silver keychain with a black Honda key fob, two brass keys, and a blue carabiner.'
       );
       setLocation('North Parking Garage - Level 3');
-      setReporterName('Security Patrol');
-      setReporterContact('patrol@university.edu');
       setDistinctiveMark('Blue anodized aluminum carabiner');
       setExtraAccessory('Two brass apartment keys');
     }
@@ -129,8 +134,8 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
             <span
               className={`inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full ${
                 isLost
-                  ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
-                  : 'bg-sky-500/15 text-sky-400 border border-sky-500/30'
+                  ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                  : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
               }`}
             >
               {isLost ? 'Lost Item Report' : 'Found Item Report'}
@@ -138,8 +143,8 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
             <h2 className="font-display text-2xl font-bold text-white mt-2">
               {isLost ? 'Report a Lost Item' : 'Report a Found Item'}
             </h2>
-            <p className="text-xs text-slate-400 mt-1">
-              Submitting automatically triggers our 4-agent Matching, Verification, Notification &amp; Recovery pipeline.
+            <p className="text-xs text-slate-300 mt-1">
+              Submitting runs campus-scoped matching and notifies potential owners.
             </p>
           </div>
 
@@ -153,31 +158,37 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-medium">
+          <div id="report-form-error" role="alert" className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs font-medium">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} className="space-y-5" aria-describedby={error ? 'report-form-error' : undefined}>
           <div className="grid sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-300">Item Title *</label>
+              <label htmlFor="report-title" className="text-xs font-semibold text-slate-200 block">
+                Item Title *
+              </label>
               <input
+                id="report-title"
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={isLost ? 'e.g. MacBook Pro 14" Space Black' : 'e.g. Black Sony Headphones in Case'}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm text-white"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-sm text-white"
                 required
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-300">Category *</label>
+              <label htmlFor="report-category" className="text-xs font-semibold text-slate-200 block">
+                Category *
+              </label>
               <select
+                id="report-category"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm text-white"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-sm text-white"
               >
                 {CATEGORIES.map((c) => (
                   <option key={c} value={c}>
@@ -189,24 +200,30 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-300">Detailed Description *</label>
+            <label htmlFor="report-description" className="text-xs font-semibold text-slate-200 block">
+              Public Description *
+            </label>
             <textarea
+              id="report-description"
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Include color, brand, size, stickers, case, or unique marks for higher match confidence..."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm text-white resize-none"
+              placeholder="Include colour, brand, and general appearance. Keep secret ownership details private."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-sm text-white resize-none"
               required
             />
           </div>
 
           <div className="grid sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-300">Location *</label>
+              <label htmlFor="report-location" className="text-xs font-semibold text-slate-200 block">
+                Location *
+              </label>
               <select
+                id="report-location"
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm text-white"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-sm text-white"
               >
                 {LOCATIONS.map((loc) => (
                   <option key={loc} value={loc}>
@@ -216,120 +233,122 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
                 <option value="custom">Other / Custom Location...</option>
               </select>
               {location === 'custom' && (
-                <input
-                  type="text"
-                  value={customLocation}
-                  onChange={(e) => setCustomLocation(e.target.value)}
-                  placeholder="Enter exact location..."
-                  className="mt-2 w-full px-3.5 py-2 rounded-xl bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm text-white"
-                />
+                <div className="mt-2">
+                  <label htmlFor="report-custom-location" className="sr-only">
+                    Custom location
+                  </label>
+                  <input
+                    id="report-custom-location"
+                    type="text"
+                    value={customLocation}
+                    onChange={(e) => setCustomLocation(e.target.value)}
+                    placeholder="Enter exact location..."
+                    className="w-full px-3.5 py-2 rounded-xl bg-slate-950/80 border border-slate-800 text-sm text-white"
+                  />
+                </div>
               )}
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-300">
-                Date &amp; Time {isLost ? 'Lost' : 'Found'} *
+              <label htmlFor="report-date" className="text-xs font-semibold text-slate-200 block">
+                Approximate Date &amp; Time {isLost ? 'Lost' : 'Found'} *
               </label>
               <input
+                id="report-date"
                 type="datetime-local"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm text-white"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-sm text-white"
                 required
               />
             </div>
           </div>
 
-          {/* Image Upload & Preview */}
           <div className="space-y-2">
-            <label className="text-xs font-semibold text-slate-300">
-              Item Photo (Optional — improves visual similarity scoring)
+            <label htmlFor="report-image-upload" className="text-xs font-semibold text-slate-200 block">
+              Item Photo (Optional — compressed client-side for colour similarity)
             </label>
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4">
-              <label className="flex-1 flex flex-col items-center justify-center gap-2 p-5 rounded-xl border border-dashed border-slate-700 hover:border-sky-500/60 bg-slate-950/60 cursor-pointer transition">
-                <Upload className="w-5 h-5 text-sky-400" />
-                <span className="text-xs text-slate-300 font-medium">
-                  Click to upload image (PNG, JPG, WEBP)
+              <label
+                htmlFor="report-image-upload"
+                className="flex-1 flex flex-col items-center justify-center gap-2 p-5 rounded-xl border border-dashed border-slate-700 hover:border-sky-500/60 bg-slate-950/60 cursor-pointer transition"
+              >
+                <Upload className="w-5 h-5 text-sky-400" aria-hidden="true" />
+                <span className="text-xs text-slate-200 font-medium">
+                  Choose image (PNG, JPG, WEBP)
                 </span>
-                <input type="file" accept="image/*" onChange={handleImageChange} className="hidden" />
+                <input
+                  id="report-image-upload"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={handleImageChange}
+                  className="sr-only"
+                />
               </label>
 
               {imagePreview ? (
                 <div className="relative w-full sm:w-40 h-28 rounded-xl overflow-hidden border border-slate-700 shrink-0">
-                  <img src={imagePreview} alt="Preview" className="w-full h-full object-cover" />
+                  <img src={imagePreview} alt="Uploaded item preview" className="w-full h-full object-cover" />
                   <button
                     type="button"
                     onClick={() => setImagePreview('')}
-                    className="absolute top-1.5 right-1.5 p-1 rounded-full bg-slate-950/80 text-slate-200 hover:text-white cursor-pointer"
-                    aria-label="Remove image"
+                    className="absolute top-1.5 right-1.5 p-1 rounded-full bg-slate-950/85 text-slate-200 hover:text-white cursor-pointer"
+                    aria-label="Remove uploaded image"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               ) : (
-                <div className="w-full sm:w-40 h-28 rounded-xl border border-slate-800 bg-slate-950/50 flex flex-col items-center justify-center text-slate-500 text-xs gap-1 shrink-0">
-                  <ImageIcon className="w-5 h-5" />
-                  <span>No photo yet</span>
+                <div className="w-full sm:w-40 h-28 rounded-xl border border-slate-800 bg-slate-950/50 flex flex-col items-center justify-center text-slate-400 text-xs gap-1 shrink-0">
+                  <ImageIcon className="w-5 h-5" aria-hidden="true" />
+                  <span>No photo selected</span>
                 </div>
               )}
             </div>
           </div>
 
-          {/* Found-only verification secret */}
           {!isLost && (
             <div className="rounded-xl bg-blue-950/30 border border-blue-500/25 p-4 space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
-                <Shield className="w-4 h-4" />
-                Hidden Ownership Verification Details (Used by Verification Agent)
+                <Shield className="w-4 h-4" aria-hidden="true" />
+                Private Verification Clues (Hidden from public listings)
               </div>
               <div className="grid sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  value={distinctiveMark}
-                  onChange={(e) => setDistinctiveMark(e.target.value)}
-                  placeholder="Distinctive mark / sticker / engraving"
-                  className="px-3 py-2 rounded-lg bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-xs text-white"
-                />
-                <input
-                  type="text"
-                  value={extraAccessory}
-                  onChange={(e) => setExtraAccessory(e.target.value)}
-                  placeholder="Contents / accessory / ID digits"
-                  className="px-3 py-2 rounded-lg bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-xs text-white"
-                />
+                <div>
+                  <label htmlFor="private-mark" className="sr-only">
+                    Distinctive mark or sticker
+                  </label>
+                  <input
+                    id="private-mark"
+                    type="text"
+                    value={distinctiveMark}
+                    onChange={(e) => setDistinctiveMark(e.target.value)}
+                    placeholder="Distinctive mark / sticker / engraving"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950/80 border border-slate-800 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="private-accessory" className="sr-only">
+                    Contents or accessory
+                  </label>
+                  <input
+                    id="private-accessory"
+                    type="text"
+                    value={extraAccessory}
+                    onChange={(e) => setExtraAccessory(e.target.value)}
+                    placeholder="Contents / accessory / ID digits"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950/80 border border-slate-800 text-xs text-white"
+                  />
+                </div>
               </div>
             </div>
           )}
-
-          <div className="grid sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-300">Your Name *</label>
-              <input
-                type="text"
-                value={reporterName}
-                onChange={(e) => setReporterName(e.target.value)}
-                placeholder="Full name"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm text-white"
-                required
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-300">Contact Email / Phone</label>
-              <input
-                type="text"
-                value={reporterContact}
-                onChange={(e) => setReporterContact(e.target.value)}
-                placeholder="email@example.com"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 focus:border-sky-500 focus:outline-none text-sm text-white"
-              />
-            </div>
-          </div>
 
           <div className="flex items-center justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={onCancel}
-              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-300 cursor-pointer"
+              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 cursor-pointer"
             >
               Cancel
             </button>
@@ -340,11 +359,11 @@ export default function ReportForm({ mode = 'lost', onSubmitReport, onCancel }) 
             >
               {submitting ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" /> Running Detective Agents...
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> Running Matching...
                 </>
               ) : (
                 <>
-                  <Sparkles className="w-4 h-4" /> Submit &amp; Run AI Matching
+                  <Sparkles className="w-4 h-4" aria-hidden="true" /> Submit Report
                 </>
               )}
             </button>

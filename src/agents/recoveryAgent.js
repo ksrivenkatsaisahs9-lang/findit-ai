@@ -1,86 +1,90 @@
-/**
- * Recovery Agent:
- * Tracks ownership verification, claim approval, handoff scheduling, and final recovery.
- */
+import { CLAIM_STATUSES, isValidClaimTransition } from '../shared/constants.js';
 
 export const RECOVERY_STAGES = [
-  { key: 'under_review', label: 'Under Review' },
-  { key: 'approved', label: 'Claim Approved' },
-  { key: 'handoff_scheduled', label: 'Handoff Scheduled' },
-  { key: 'recovered', label: 'Recovered' },
+  { key: CLAIM_STATUSES.UNDER_REVIEW, label: 'Under Review' },
+  { key: CLAIM_STATUSES.APPROVED, label: 'Staff Approved' },
+  { key: CLAIM_STATUSES.HANDOFF_SCHEDULED, label: 'Token Issued' },
+  { key: CLAIM_STATUSES.RECOVERED, label: 'Recovered' },
 ];
 
 export function createClaimRecord({
   match,
   lostItem,
   foundItem,
+  claimantId,
   claimantName,
   questions,
-  verificationScore,
+  status,
+  summary,
 }) {
   const now = new Date().toISOString();
   return {
     id: `claim-${Date.now().toString(36)}`,
+    campusId: match.campusId || 'campus-north',
     matchId: match.id,
     lostItemId: lostItem.id,
     foundItemId: foundItem.id,
-    claimantName: claimantName || lostItem.reporterName || 'Verified Owner',
-    status: 'under_review',
-    verificationScore,
-    questions,
-    handoffCode: null,
+    claimantId,
+    claimantName: claimantName || 'Campus User',
+    status: status || CLAIM_STATUSES.UNDER_REVIEW,
+    evidenceSummary: summary || 'Awaiting staff verification.',
+    questions: (questions || []).map((q) => ({
+      id: q.id,
+      question: q.question,
+      userAnswer: String(q.userAnswer || '').trim(),
+    })),
+    custodyConfirmed: false,
     handoffLocation: foundItem.location,
     timeline: [
       {
         step: 'Match Detected',
-        agent: 'Matching Agent',
+        agent: 'Matching Service',
         time: match.createdAt || now,
-        note: `${match.score}% confidence match (${match.engine}).`,
+        note: `${match.score}% match score (${match.engine}).`,
       },
       {
-        step: 'Ownership Answers Submitted',
-        agent: 'Verification Agent',
+        step: 'Evidence Submitted',
+        agent: 'Verification Service',
         time: now,
-        note: `Automated verification score: ${verificationScore}%. Awaiting approval.`,
+        note: summary || 'Submitted for staff review.',
       },
     ],
     createdAt: now,
   };
 }
 
-export function advanceClaimStatus(claim, nextStatus, note = '') {
-  const now = new Date().toISOString();
-  let handoffCode = claim.handoffCode;
-
-  if (nextStatus === 'approved' && !handoffCode) {
-    handoffCode = `FND-${Math.floor(1000 + Math.random() * 9000)}`;
+export function transitionClaimStatus(claim, nextStatus, { actorRole, actorId, note = '' } = {}) {
+  if (actorRole !== 'staff') {
+    throw new Error('FORBIDDEN_STAFF_ONLY');
+  }
+  if (claim.claimantId && actorId && claim.claimantId === actorId) {
+    throw new Error('FORBIDDEN_SELF_APPROVAL');
+  }
+  if (!isValidClaimTransition(claim.status, nextStatus)) {
+    throw new Error(`INVALID_STATE_TRANSITION:${claim.status}->${nextStatus}`);
+  }
+  if (nextStatus === CLAIM_STATUSES.RECOVERED) {
+    throw new Error('HANDOVER_REQUIRES_TOKEN_VERIFICATION');
   }
 
-  const stepLabels = {
-    approved: 'Claim Approved',
-    handoff_scheduled: 'Handoff Scheduled',
-    recovered: 'Item Recovered',
-    rejected: 'Claim Rejected',
-  };
-
-  const defaultNotes = {
-    approved: `Ownership verified. Handoff code ${handoffCode} generated.`,
-    handoff_scheduled: `Pickup scheduled at ${claim.handoffLocation}.`,
-    recovered: 'Physical handoff confirmed with security code.',
-    rejected: 'Claim did not pass finder verification review.',
+  const now = new Date().toISOString();
+  const labels = {
+    [CLAIM_STATUSES.APPROVED]: 'Claim Approved by Staff',
+    [CLAIM_STATUSES.INSUFFICIENT_EVIDENCE]: 'Marked Insufficient Evidence',
+    [CLAIM_STATUSES.HANDOFF_SCHEDULED]: 'Collection Token Issued',
+    [CLAIM_STATUSES.REJECTED]: 'Claim Rejected',
   };
 
   return {
     ...claim,
     status: nextStatus,
-    handoffCode,
     timeline: [
       ...claim.timeline,
       {
-        step: stepLabels[nextStatus] || nextStatus,
-        agent: 'Recovery Agent',
+        step: labels[nextStatus] || nextStatus,
+        agent: 'Recovery Service',
         time: now,
-        note: note || defaultNotes[nextStatus] || '',
+        note: note || `Status updated to ${nextStatus}.`,
       },
     ],
   };

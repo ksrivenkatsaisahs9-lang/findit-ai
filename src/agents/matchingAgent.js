@@ -1,4 +1,5 @@
 import { compareColorSignatures } from '../utils/imageUtils.js';
+import { CONFIG, REPORT_STATUSES } from '../shared/constants.js';
 
 const STOP_WORDS = new Set([
   'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of',
@@ -19,8 +20,14 @@ const SYNONYMS = {
   navy: ['blue', 'dark'],
 };
 
+const pairFeatureCache = new Map();
+
+export function clearMatchingCache() {
+  pairFeatureCache.clear();
+}
+
 function tokenize(text = '') {
-  const words = text
+  const words = String(text)
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
@@ -35,8 +42,8 @@ function tokenize(text = '') {
 }
 
 function computeTextScore(itemA, itemB) {
-  const textA = `${itemA.title} ${itemA.description}`;
-  const textB = `${itemB.title} ${itemB.description}`;
+  const textA = `${itemA.title || ''} ${itemA.description || ''}`;
+  const textB = `${itemB.title || ''} ${itemB.description || ''}`;
   const tokA = tokenize(textA);
   const tokB = tokenize(textB);
 
@@ -54,7 +61,6 @@ function computeTextScore(itemA, itemB) {
   const intersectionSize = [...tokA.expanded].filter((w) => tokB.expanded.has(w)).length;
   const jaccard = unionSize > 0 ? intersectionSize / unionSize : 0;
 
-  // Boost when direct raw keywords match
   const rawOverlap = [...tokA.raw].filter((w) => tokB.raw.has(w)).length;
   const rawRatio = rawOverlap / Math.max(1, Math.min(tokA.raw.size, tokB.raw.size));
 
@@ -63,8 +69,8 @@ function computeTextScore(itemA, itemB) {
 }
 
 function computeLocationScore(locA = '', locB = '') {
-  const a = locA.toLowerCase().trim();
-  const b = locB.toLowerCase().trim();
+  const a = String(locA).toLowerCase().trim();
+  const b = String(locB).toLowerCase().trim();
   if (!a || !b) return 40;
   if (a === b) return 100;
 
@@ -83,11 +89,10 @@ function computeDateScore(lostDateStr, foundDateStr) {
   if (Number.isNaN(lostMs) || Number.isNaN(foundMs)) return 60;
 
   const diffHours = (foundMs - lostMs) / (1000 * 60 * 60);
-  // Found slightly after lost is ideal
   if (diffHours >= -2 && diffHours <= 48) return 96;
   if (diffHours > 48 && diffHours <= 168) return 80;
   if (diffHours > 168 && diffHours <= 720) return 55;
-  if (diffHours < -24) return 20; // Found significantly before reported lost
+  if (diffHours < -24) return 20;
   return 45;
 }
 
@@ -95,12 +100,11 @@ export function scorePairRuleBased(lostItem, foundItem) {
   const textRes = computeTextScore(lostItem, foundItem);
   const categoryScore = lostItem.category === foundItem.category ? 100 : 15;
   const locationScore = computeLocationScore(lostItem.location, foundItem.location);
-  const dateScore = computeDateScore(lostItem.date, foundItem.date);
+  const dateScore = computeDateScore(lostItem.date || lostItem.occurredAt, foundItem.date || foundItem.occurredAt);
   const imageScore = Math.round(
     compareColorSignatures(lostItem.colorSignature, foundItem.colorSignature) * 100
   );
 
-  // Weighted aggregate
   const weighted =
     textRes.score * 0.4 +
     categoryScore * 0.2 +
@@ -126,7 +130,7 @@ export function scorePairRuleBased(lostItem, foundItem) {
     reasons.push('Timestamp window aligns closely');
   }
   if (imageScore >= 80) {
-    reasons.push(`Visual color signature similarity: ${imageScore}%`);
+    reasons.push(`Colour similarity: ${imageScore}%`);
   }
 
   return {
@@ -143,98 +147,137 @@ export function scorePairRuleBased(lostItem, foundItem) {
   };
 }
 
-export async function tryAiSemanticMatch(lostItem, foundItem) {
-  try {
-    const res = await fetch('/api/ai-match', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'match',
-        lostItem: {
-          title: lostItem.title,
-          category: lostItem.category,
-          description: lostItem.description,
-          location: lostItem.location,
-          date: lostItem.date,
-        },
-        foundItem: {
-          title: foundItem.title,
-          category: foundItem.category,
-          description: foundItem.description,
-          location: foundItem.location,
-          date: foundItem.date,
-        },
-      }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data && data.mode === 'ai-powered' && typeof data.score === 'number') {
-      return data;
+export async function tryAiSemanticMatch(lostItem, foundItem, { timeoutMs = CONFIG.AI_REQUEST_TIMEOUT_MS, maxRetries = CONFIG.AI_MAX_RETRIES } = {}) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch('/api/ai-match', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'match',
+          lostItem: {
+            title: lostItem.title,
+            category: lostItem.category,
+            description: lostItem.description,
+            location: lostItem.location,
+            date: lostItem.date || lostItem.occurredAt,
+          },
+          foundItem: {
+            title: foundItem.title,
+            category: foundItem.category,
+            description: foundItem.description,
+            location: foundItem.location,
+            date: foundItem.date || foundItem.occurredAt,
+          },
+        }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data && data.mode === 'ai-assisted' && typeof data.score === 'number') {
+        return data;
+      }
+      return null;
+    } catch {
+      if (attempt === maxRetries) return null;
+      await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+    } finally {
+      clearTimeout(timer);
     }
-    return null;
-  } catch {
-    return null;
   }
+  return null;
+}
+
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  async function runner() {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runner());
+  await Promise.all(workers);
+  return results;
 }
 
 /**
- * Matching Agent entry point:
- * Evaluates a newly reported item against all opposite-type open/matched items.
- * Returns matches with score >= threshold (default 52%).
+ * Matching Agent:
+ * 1. Pre-filters by campus, opposite type, and unresolved status.
+ * 2. Checks pair cache by (reportVersion, modelVersion).
+ * 3. Runs optional AI-assisted refinement with bounded concurrency + timeouts.
  */
 export async function runMatchingAgent(newItem, allItems, existingMatches = [], options = {}) {
-  const { threshold = 52, useAiApi = true } = options;
+  const {
+    threshold = CONFIG.MATCH_THRESHOLD,
+    useAiApi = true,
+    concurrency = CONFIG.AI_MAX_CONCURRENCY,
+  } = options;
   const targetType = newItem.type === 'lost' ? 'found' : 'lost';
 
   const candidates = allItems.filter(
-    (item) => item.type === targetType && item.status !== 'recovered' && item.id !== newItem.id
+    (item) =>
+      item.id !== newItem.id &&
+      item.type === targetType &&
+      (!newItem.campusId || !item.campusId || item.campusId === newItem.campusId) &&
+      item.status !== REPORT_STATUSES.RECOVERED &&
+      item.status !== REPORT_STATUSES.CLOSED
   );
 
-  const newMatches = [];
-
+  const pairsToEvaluate = [];
   for (const candidate of candidates) {
     const lostItem = newItem.type === 'lost' ? newItem : candidate;
     const foundItem = newItem.type === 'found' ? newItem : candidate;
-
     const alreadyExists = existingMatches.some(
       (m) => m.lostItemId === lostItem.id && m.foundItemId === foundItem.id
     );
-    if (alreadyExists) continue;
+    if (!alreadyExists) {
+      pairsToEvaluate.push({ lostItem, foundItem });
+    }
+  }
 
-    const base = scorePairRuleBased(lostItem, foundItem);
+  const evaluated = await runWithConcurrency(pairsToEvaluate, concurrency, async ({ lostItem, foundItem }) => {
+    const cacheKey = `${lostItem.id}:v${lostItem.version || 1}:${foundItem.id}:v${foundItem.version || 1}:${CONFIG.MODEL_VERSION}`;
+    let base = pairFeatureCache.get(cacheKey);
+    if (!base) {
+      base = scorePairRuleBased(lostItem, foundItem);
+      pairFeatureCache.set(cacheKey, base);
+    }
 
-    // Only call optional AI API for plausible candidates (>= 42%) to save latency/tokens
     let finalResult = base;
-    if (useAiApi && base.score >= 42) {
+    if (useAiApi && base.score >= CONFIG.AI_CANDIDATE_FLOOR) {
       const aiResult = await tryAiSemanticMatch(lostItem, foundItem);
       if (aiResult) {
         finalResult = {
           score: Math.round(aiResult.score * 0.7 + base.score * 0.3),
-          engine: 'ai-powered',
-          breakdown: {
-            ...base.breakdown,
-            text: aiResult.score,
-          },
-          reasons: Array.isArray(aiResult.reasons) && aiResult.reasons.length > 0
-            ? aiResult.reasons
-            : base.reasons,
+          engine: 'ai-assisted',
+          breakdown: { ...base.breakdown, text: aiResult.score },
+          reasons:
+            Array.isArray(aiResult.reasons) && aiResult.reasons.length > 0
+              ? aiResult.reasons
+              : base.reasons,
         };
       }
     }
 
-    if (finalResult.score >= threshold) {
-      newMatches.push({
-        id: `match-${lostItem.id}-${foundItem.id}-${Date.now().toString(36)}`,
-        lostItemId: lostItem.id,
-        foundItemId: foundItem.id,
-        score: finalResult.score,
-        engine: finalResult.engine,
-        breakdown: finalResult.breakdown,
-        reasons: finalResult.reasons,
-        createdAt: new Date().toISOString(),
-      });
-    }
-  }
+    if (finalResult.score < threshold) return null;
 
-  return newMatches.sort((a, b) => b.score - a.score);
+    return {
+      id: `match-${lostItem.id}-${foundItem.id}-${Date.now().toString(36)}`,
+      campusId: lostItem.campusId || 'campus-north',
+      lostItemId: lostItem.id,
+      foundItemId: foundItem.id,
+      score: finalResult.score,
+      engine: finalResult.engine,
+      modelVersion: CONFIG.MODEL_VERSION,
+      breakdown: finalResult.breakdown,
+      reasons: finalResult.reasons,
+      createdAt: new Date().toISOString(),
+    };
+  });
+
+  return evaluated.filter(Boolean).sort((a, b) => b.score - a.score);
 }
